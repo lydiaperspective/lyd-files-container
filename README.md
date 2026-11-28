@@ -29,7 +29,7 @@ See `.env.example`. `FILES_ROOT` and `STATE_DIR` are container paths; keep the m
 
 ## Security
 
-Use a strong `SESSION_SECRET`, keep the service behind HTTPS when exposed beyond localhost, and restrict network access. The app has no default credentials. The first administrator is created through the setup page. Do not mount sensitive host directories into the managed file volume. The editor is limited to an explicit set of text extensions and a configurable size limit.
+Use a strong `SESSION_SECRET`, set `COOKIE_SECURE=1` when serving through HTTPS, and restrict network access. The editor uses CodeMirror language modes when its CDN assets are reachable; plain-text editing remains available if they are not. The app has no default credentials. The first administrator is created through the setup page. Do not mount sensitive host directories into the managed file volume. The editor is limited to an explicit set of text extensions and a configurable size limit.
 
 ## Development
 
