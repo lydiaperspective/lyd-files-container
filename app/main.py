@@ -558,28 +558,73 @@ async def cancel_operation(job_id: str, _: str = Depends(require_user)):
         return {"id": job_id, "status": "cancelling"}
 
 
+def build_archive_job(job_id: str, sources: list[Path], archive_path: Path):
+    try:
+        total = sum(tree_size(source) for source in sources)
+        completed = 0
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive_file:
+            for source in sources:
+                items = [source] if source.is_file() else sorted(source.rglob("*"))
+                for item in items:
+                    check_cancelled(job_id)
+                    if not item.is_file() or item.is_symlink():
+                        continue
+                    try:
+                        item.resolve().relative_to(FILES_ROOT)
+                    except ValueError:
+                        continue
+                    archive_name = item.relative_to(FILES_ROOT).as_posix()
+                    info = zipfile.ZipInfo.from_file(item, archive_name)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with item.open("rb") as source_file, archive_file.open(info, "w") as zipped_file:
+                        while chunk := source_file.read(CHUNK_SIZE):
+                            check_cancelled(job_id)
+                            zipped_file.write(chunk)
+                            completed += len(chunk)
+                            with jobs_lock:
+                                jobs[job_id]["completed_bytes"] = completed
+                                jobs[job_id]["progress"] = min(99, int(completed * 100 / total)) if total else 99
+        with jobs_lock:
+            jobs[job_id].update(status="completed", progress=100, completed_bytes=total)
+    except OperationCancelled:
+        archive_path.unlink(missing_ok=True)
+        with jobs_lock:
+            jobs[job_id].update(status="cancelled", error="Archive cancelled")
+    except Exception as exc:
+        archive_path.unlink(missing_ok=True)
+        with jobs_lock:
+            jobs[job_id].update(status="failed", error=str(exc))
+
+
 @app.post("/api/archive")
 async def archive(body: FileAction, _: str = Depends(require_user)):
     if body.action != "zip":
         raise HTTPException(400, "Archive action must be zip")
     sources = [safe_path(p) for p in body.paths]
-    if not sources or any(not p.exists() for p in sources):
+    if not sources or any(not p.exists() or p == FILES_ROOT for p in sources):
         raise HTTPException(404, "One or more selected items do not exist")
     archive_path = STATE_DIR / f"archive-{uuid.uuid4().hex}.zip"
-    def build_archive():
-        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive_file:
-            for source in sources:
-                if source.is_dir():
-                    for item in source.rglob("*"):
-                        if item.is_file() and not item.is_symlink():
-                            try:
-                                item.resolve().relative_to(FILES_ROOT)
-                            except ValueError:
-                                continue
-                            archive_file.write(item, item.relative_to(FILES_ROOT))
-                else:
-                    archive_file.write(source, source.relative_to(FILES_ROOT))
-    await asyncio.to_thread(build_archive)
+    job_id = uuid.uuid4().hex
+    total = sum(tree_size(source) for source in sources)
+    with jobs_lock:
+        jobs[job_id] = {
+            "id": job_id, "action": "zip", "status": "running", "progress": 0,
+            "completed_bytes": 0, "total_bytes": total, "archive_path": str(archive_path),
+            "cancel_event": threading.Event(),
+        }
+    threading.Thread(target=build_archive_job, args=(job_id, sources, archive_path), daemon=True).start()
+    return {"id": job_id}
+
+
+@app.get("/api/archive/{job_id}")
+async def download_archive(job_id: str, _: str = Depends(require_user)):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job or job.get("action") != "zip":
+            raise HTTPException(404, "Archive job not found")
+        if job["status"] != "completed":
+            raise HTTPException(409, "Archive is not ready")
+        archive_path = Path(job["archive_path"])
     return FileResponse(
         archive_path,
         filename="lyd-files.zip",
