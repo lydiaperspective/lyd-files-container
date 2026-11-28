@@ -134,6 +134,7 @@ async def security_headers_and_origin_check(request: Request, call_next):
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
     return response
 
@@ -432,6 +433,7 @@ def run_operation(job_id: str, action: str, sources: list[Path], destination: Pa
                 raise FileExistsError(f"{target.name} already exists at destination")
             copy_with_progress(source, target, job_id, total, moved)
             if action == "move":
+                check_cancelled(job_id)
                 if source.is_dir():
                     shutil.rmtree(source)
                 else:
