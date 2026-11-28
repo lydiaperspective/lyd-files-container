@@ -14,3 +14,39 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
       - run: PYTHONPATH=. pytest -q
+
+  browser-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r requirements.txt
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - name: Start application
+        run: |
+          mkdir -p /tmp/lyd-browser-files /tmp/lyd-browser-state
+          SESSION_SECRET=browser-test-secret-value-long-enough FILES_ROOT=/tmp/lyd-browser-files STATE_DIR=/tmp/lyd-browser-state python -m uvicorn app.main:app --host 127.0.0.1 --port 8080 > /tmp/lyd-uvicorn.log 2>&1 &
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8080/api/health; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/lyd-uvicorn.log
+          exit 1
+      - run: node tests/browser-smoke.mjs
+
+  container-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Build production image
+        run: sudo podman build --format docker -t localhost/lyd-files:ci -f Containerfile .
