@@ -17,9 +17,10 @@ The `./data/files` directory is the managed file area. `./data/state` stores the
 - Browse folders, search within the current directory, and select multiple entries
 - Upload files and directory trees from a browser
 - Create folders, download files, copy, move, and delete entries
-- Background copy/move jobs with progress polling
+- Background copy/move/delete jobs with progress polling and cancellation
+- Folder-level search, sorting, and paginated listings
 - ZIP downloads for selected files and folders
-- In-browser editing for common text/configuration formats
+- In-browser editing for common text/configuration formats with syntax highlighting and JSON formatting
 - Image and video previews in the browser
 - Responsive layout for desktop and mobile
 
@@ -30,6 +31,10 @@ See `.env.example`. `FILES_ROOT` and `STATE_DIR` are container paths; keep the m
 ## Security
 
 Use a strong `SESSION_SECRET`, set `COOKIE_SECURE=1` when serving through HTTPS, and restrict network access. The editor uses CodeMirror language modes when its CDN assets are reachable; plain-text editing remains available if they are not. The app has no default credentials. The first administrator is created through the setup page. Do not mount sensitive host directories into the managed file volume. The editor is limited to an explicit set of text extensions and a configurable size limit.
+
+## Verification
+
+GitHub Actions runs Python API tests, a Playwright browser smoke test (first-run setup, folder creation, upload, JSON editing/saving, and search), and a production Containerfile build with Podman.
 
 ## Development
 
