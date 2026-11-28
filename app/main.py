@@ -307,34 +307,61 @@ async def create_folder(path: str = Form(""), name: str = Form(...), _: str = De
 
 
 @app.post("/api/upload")
-async def upload_files(path: str = Form(""), files: list[UploadFile] = File(...), paths: list[str] = Form(...), _: str = Depends(require_user)):
-    folder = safe_path(path)
-    if not folder.is_dir() or len(files) != len(paths):
-        raise HTTPException(400, "Invalid upload destination or file paths")
-    results = []
-    for upload, relative_name in zip(files, paths):
-        pure = PurePosixPath(relative_name)
-        if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
-            raise HTTPException(400, "Invalid uploaded path")
-        target = safe_path((Path(path) / Path(*pure.parts)).as_posix())
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            raise HTTPException(409, f"{relative_name} already exists")
-        total = 0
-        try:
-            with target.open("xb") as output:
-                while chunk := await upload.read(CHUNK_SIZE):
-                    total += len(chunk)
-                    if total > MAX_UPLOAD_BYTES:
-                        raise HTTPException(413, f"{upload.filename} exceeds the per-file upload limit")
-                    await asyncio.to_thread(output.write, chunk)
-        except Exception:
-            target.unlink(missing_ok=True)
-            raise
-        finally:
-            await upload.close()
-        results.append(rel(target))
-    return {"uploaded": results}
+async def upload_files(request: Request, _: str = Depends(require_user)):
+    # Parse multipart explicitly: folder uploads may contain thousands of files,
+    # and Starlette's small default field/part limits are unsuitable for this route.
+    try:
+        async with request.form(max_files=10000, max_fields=10000, max_part_size=MAX_UPLOAD_BYTES) as form:
+            folder_value = form.get("path", "")
+            if not isinstance(folder_value, str):
+                raise HTTPException(400, "Invalid upload destination")
+            folder = safe_path(folder_value)
+            if not folder.is_dir():
+                raise HTTPException(400, "Invalid upload destination")
+
+            uploads = form.getlist("files")
+            supplied_paths = form.getlist("paths")
+            if not uploads or any(not isinstance(item, UploadFile) for item in uploads):
+                raise HTTPException(400, "No files were included in the upload")
+            if supplied_paths and len(uploads) != len(supplied_paths):
+                raise HTTPException(400, "Upload file/path count does not match")
+
+            results = []
+            for index, upload in enumerate(uploads):
+                # New clients place the browser's relative folder path in the
+                # multipart filename; retain support for the older paths field.
+                relative_name = supplied_paths[index] if supplied_paths else (upload.filename or "")
+                pure = PurePosixPath(relative_name.replace("\\\\", "/"))
+                if pure.is_absolute() or not pure.parts or any(part in {"", ".", ".."} for part in pure.parts):
+                    raise HTTPException(400, "Invalid uploaded path")
+                target = safe_path((Path(folder_value) / Path(*pure.parts)).as_posix())
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    raise HTTPException(409, f"{relative_name} already exists")
+                total = 0
+                try:
+                    with target.open("xb") as output:
+                        while chunk := await upload.read(CHUNK_SIZE):
+                            total += len(chunk)
+                            if total > MAX_UPLOAD_BYTES:
+                                raise HTTPException(413, f"{relative_name} exceeds the per-file upload limit")
+                            await asyncio.to_thread(output.write, chunk)
+                except Exception:
+                    target.unlink(missing_ok=True)
+                    raise
+                finally:
+                    await upload.close()
+                results.append(rel(target))
+            return {"uploaded": results}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Return the parser's useful reason rather than FastAPI's generic
+        # "There was an error parsing the body" response.
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        if isinstance(exc, StarletteHTTPException):
+            raise HTTPException(exc.status_code, exc.detail) from exc
+        raise HTTPException(400, f"Unable to parse upload: {exc}") from exc
 
 
 
