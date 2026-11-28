@@ -17,7 +17,7 @@ services:
     volumes:
       # The managed file store lives on the host at /var/lydsrv/Storage/lyd-files.
       - /var/lydsrv/Storage/lyd-files:/srv/files:Z,U
-      - ./data/state:/var/lib/lyd-files:Z,U
+      - /var/lydsrv/Storage/lyd-files/state:/var/lib/lyd-files:Z
     security_opt:
       - no-new-privileges:true
     cap_drop:
