@@ -83,3 +83,67 @@ def test_copy_operation_reports_completion(client):
         time.sleep(0.02)
     assert job["status"] == "completed"
     assert (main.FILES_ROOT / "destination" / "source.txt").read_text() == "copy me"
+
+
+def test_file_listing_search_and_pagination(client):
+    setup_admin(client)
+    for name in ["alpha.txt", "beta.txt", "gamma.json", "delta.md", "epsilon.log"]:
+        (main.FILES_ROOT / name).write_text(name)
+    first = client.get("/api/files", params={"limit": 2, "offset": 0})
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["total"] == 5
+    assert len(payload["items"]) == 2
+    assert payload["has_more"] is True
+    second = client.get("/api/files", params={"limit": 2, "offset": 2})
+    assert second.status_code == 200
+    assert len(second.json()["items"]) == 2
+    assert second.json()["has_more"] is True
+    filtered = client.get("/api/files", params={"q": "GAMMA"})
+    assert filtered.status_code == 200
+    assert [item["name"] for item in filtered.json()["items"]] == ["gamma.json"]
+
+
+def test_login_rate_limit(client):
+    for _ in range(main.LOGIN_MAX_ATTEMPTS):
+        response = client.post(
+            "/api/login",
+            json={"username": "administrator", "password": "incorrect-password"},
+        )
+        assert response.status_code == 401
+    blocked = client.post(
+        "/api/login",
+        json={"username": "administrator", "password": "incorrect-password"},
+    )
+    assert blocked.status_code == 429
+
+
+def test_cancel_operation_endpoint(client):
+    setup_admin(client)
+    job_id = "cancel-test"
+    cancel_event = __import__("threading").Event()
+    with main.jobs_lock:
+        main.jobs[job_id] = {
+            "id": job_id,
+            "action": "copy",
+            "status": "running",
+            "progress": 20,
+            "completed_bytes": 20,
+            "cancel_event": cancel_event,
+        }
+    response = client.post(f"/api/operations/{job_id}/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelling"
+    assert cancel_event.is_set()
+    status = client.get(f"/api/operations/{job_id}")
+    assert status.status_code == 200
+    assert "cancel_event" not in status.json()
+
+
+def test_cross_origin_mutation_is_rejected(client):
+    response = client.post(
+        "/api/setup",
+        headers={"Origin": "https://attacker.invalid"},
+        json={"username": "administrator", "password": "correct-horse-battery-staple"},
+    )
+    assert response.status_code == 403
