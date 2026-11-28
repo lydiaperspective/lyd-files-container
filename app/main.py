@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import shutil
+import subprocess
 import threading
 import uuid
 import zipfile
@@ -207,6 +208,51 @@ async def upload_files(path: str = Form(""), files: list[UploadFile] = File(...)
             await upload.close()
         results.append(rel(target))
     return {"uploaded": results}
+
+
+
+THUMBNAIL_DIR = STATE_DIR / "thumbnails"
+THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"}
+
+
+def make_thumbnail(target: Path) -> Path:
+    key = hashlib.sha256(f"{target}:{target.stat().st_size}:{target.stat().st_mtime_ns}".encode()).hexdigest()
+    output = THUMBNAIL_DIR / f"{key}.webp"
+    if output.exists():
+        return output
+    if target.suffix.lower() in IMAGE_EXTENSIONS:
+        from PIL import Image, ImageOps
+        with Image.open(target) as image:
+            image.seek(0)
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((360, 240))
+            if image.mode not in {"RGB", "RGBA"}:
+                image = image.convert("RGBA")
+            image.save(output, "WEBP", quality=78, method=4)
+    elif target.suffix.lower() in VIDEO_EXTENSIONS:
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "00:00:01", "-i", str(target),
+             "-frames:v", "1", "-vf", "scale=360:240:force_original_aspect_ratio=decrease",
+             "-y", str(output)],
+            check=True, capture_output=True, timeout=30,
+        )
+    else:
+        raise HTTPException(415, "No thumbnail is available for this file type")
+    return output
+
+
+@app.get("/api/thumbnail")
+async def thumbnail(path: str, _: str = Depends(require_user)):
+    target = safe_path(path)
+    if not target.is_file() or target.suffix.lower() not in IMAGE_EXTENSIONS | VIDEO_EXTENSIONS:
+        raise HTTPException(415, "No thumbnail is available for this file type")
+    try:
+        output = await asyncio.to_thread(make_thumbnail, target)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise HTTPException(415, "Unable to generate a thumbnail") from exc
+    return FileResponse(output, media_type="image/webp")
 
 
 @app.get("/api/download")
