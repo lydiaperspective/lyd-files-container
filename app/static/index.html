@@ -84,7 +84,7 @@ $("progressFill").style.width=j.progress+"%";$("progress").setAttribute("aria-va
 $("progressLabel").classList.remove("hidden");$("progress").classList.remove("hidden");
 $("progressLabel").textContent=action==="zip"?"Creating ZIP: "+bytes(j.completed_bytes||0)+" of "+bytes(j.total_bytes||0):action+" "+(j.progress||0)+"%";
 setStatus(j.status==="running"?action+"… "+j.progress+"%":j.status==="completed"?"Operation complete":j.status==="cancelled"?"Operation cancelled":j.error||"Operation failed");
-if(j.status==="running"){setTimeout(()=>pollJob(id,action),400);return j}
+if(j.status==="running"){await new Promise(resolve=>setTimeout(resolve,400));return pollJob(id,action)}
 return j
 }
 async function startJob(action,destination=""){
