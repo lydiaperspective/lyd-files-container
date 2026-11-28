@@ -1,9 +1,14 @@
-from pathlib import Path
-
 from fastapi import HTTPException
 
 from app import main
-from tests.conftest import setup_admin
+
+
+def setup_admin(client):
+    response = client.post(
+        "/api/setup",
+        json={"username": "administrator", "password": "correct-horse-battery-staple"},
+    )
+    assert response.status_code == 200
 
 
 def test_first_run_admin_setup_and_login(client):
