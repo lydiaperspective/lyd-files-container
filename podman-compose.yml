@@ -15,8 +15,9 @@ services:
       FILES_ROOT: /srv/files
       STATE_DIR: /var/lib/lyd-files
     volumes:
-      - ./data/files:/srv/files:Z
-      - ./data/state:/var/lib/lyd-files:Z
+      # :U adjusts host directory ownership for the container's non-root UID.
+      - ./data/files:/srv/files:Z,U
+      - ./data/state:/var/lib/lyd-files:Z,U
     security_opt:
       - no-new-privileges:true
     cap_drop:
