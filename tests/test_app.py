@@ -159,3 +159,37 @@ def test_security_headers_and_sorting(client):
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_password_change_revokes_other_sessions(client):
+    from fastapi.testclient import TestClient
+
+    setup_admin(client)
+    other_session = TestClient(main.app)
+    login = other_session.post(
+        "/api/login",
+        json={"username": "administrator", "password": "correct-horse-battery-staple"},
+    )
+    assert login.status_code == 200
+
+    changed = client.post(
+        "/api/password",
+        json={
+            "current_password": "correct-horse-battery-staple",
+            "new_password": "new-strong-password-456",
+        },
+    )
+    assert changed.status_code == 200
+    assert client.get("/api/files").status_code == 200
+    assert other_session.get("/api/files").status_code == 401
+
+    client.post("/api/logout")
+    assert client.post(
+        "/api/login",
+        json={"username": "administrator", "password": "correct-horse-battery-staple"},
+    ).status_code == 401
+    assert client.post(
+        "/api/login",
+        json={"username": "administrator", "password": "new-strong-password-456"},
+    ).status_code == 200
+    other_session.close()
