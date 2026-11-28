@@ -169,6 +169,12 @@ async def setup(credentials: Credentials, request: Request):
 async def login(credentials: Credentials, request: Request):
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
+    for ip, stamps in list(login_attempts.items()):
+        recent = [stamp for stamp in stamps if now - stamp < LOGIN_WINDOW_SECONDS]
+        if recent:
+            login_attempts[ip] = recent
+        else:
+            login_attempts.pop(ip, None)
     attempts = [stamp for stamp in login_attempts.get(client_ip, []) if now - stamp < LOGIN_WINDOW_SECONDS]
     login_attempts[client_ip] = attempts
     if len(attempts) >= LOGIN_MAX_ATTEMPTS:
