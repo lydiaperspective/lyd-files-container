@@ -208,3 +208,32 @@ def test_password_change_revokes_other_sessions(client):
         json={"username": "administrator", "password": "new-strong-password-456"},
     ).status_code == 200
     other_session.close()
+
+
+
+def test_zip_archive_runs_as_progress_job(client):
+    import time
+    import zipfile
+    from io import BytesIO
+
+    setup_admin(client)
+    (main.FILES_ROOT / "large.txt").write_bytes(b"zip me" * 10000)
+    started = client.post("/api/archive", json={"action": "zip", "paths": ["large.txt"]})
+    assert started.status_code == 200
+    job_id = started.json()["id"]
+
+    for _ in range(200):
+        job = client.get(f"/api/operations/{job_id}").json()
+        if job["status"] != "running":
+            break
+        time.sleep(0.01)
+
+    assert job["status"] == "completed"
+    assert job["progress"] == 100
+    assert job["completed_bytes"] == (main.FILES_ROOT / "large.txt").stat().st_size
+    assert "archive_path" not in job
+
+    response = client.get(f"/api/archive/{job_id}")
+    assert response.status_code == 200
+    with zipfile.ZipFile(BytesIO(response.content)) as archive_file:
+        assert archive_file.read("large.txt") == (main.FILES_ROOT / "large.txt").read_bytes()
