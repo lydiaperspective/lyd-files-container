@@ -13,7 +13,8 @@ The `./data/files` directory is the managed file area. `./data/state` stores the
 
 ## Features
 
-- First-run administrator setup and cookie-based authentication
+- First-run administrator setup, cookie-based authentication, login throttling, and password changes that revoke other sessions
+- Signed 12-hour sessions with optional Secure cookies for HTTPS deployments
 - Browse folders, search within the current directory, and select multiple entries
 - Upload files and directory trees from a browser
 - Create folders, download files, copy, move, and delete entries
@@ -30,7 +31,7 @@ See `.env.example`. `FILES_ROOT` and `STATE_DIR` are container paths; keep the m
 
 ## Security
 
-Use a strong `SESSION_SECRET`, set `COOKIE_SECURE=1` when serving through HTTPS, and restrict network access. The editor uses CodeMirror language modes when its CDN assets are reachable; plain-text editing remains available if they are not. The app has no default credentials. The first administrator is created through the setup page. Do not mount sensitive host directories into the managed file volume. The editor is limited to an explicit set of text extensions and a configurable size limit.
+Use a strong `SESSION_SECRET`, set `COOKIE_SECURE=1` when serving through HTTPS, and restrict network access. Login throttling is in-memory and the production server intentionally runs one worker so job tracking and throttling remain consistent. Sessions expire after 12 hours; changing the administrator password invalidates other active sessions. The editor uses CodeMirror language modes when its CDN assets are reachable; plain-text editing remains available if they are not. The app has no default credentials. The first administrator is created through the setup page. Do not mount sensitive host directories into the managed file volume. The editor is limited to an explicit set of text extensions and a configurable size limit.
 
 ## Verification
 
