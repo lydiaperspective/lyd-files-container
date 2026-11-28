@@ -237,3 +237,31 @@ def test_zip_archive_runs_as_progress_job(client):
     assert response.status_code == 200
     with zipfile.ZipFile(BytesIO(response.content)) as archive_file:
         assert archive_file.read("large.txt") == (main.FILES_ROOT / "large.txt").read_bytes()
+
+
+
+def test_folder_upload_preserves_relative_paths(client):
+    setup_admin(client)
+    response = client.post(
+        "/api/upload",
+        data={"path": ""},
+        files=[
+            ("files", ("Holiday/Photos/one.jpg", b"image-one", "image/jpeg")),
+            ("files", ("Holiday/notes.txt", b"trip notes", "text/plain")),
+        ],
+    )
+    assert response.status_code == 200, response.text
+    assert (main.FILES_ROOT / "Holiday" / "Photos" / "one.jpg").read_bytes() == b"image-one"
+    assert (main.FILES_ROOT / "Holiday" / "notes.txt").read_text() == "trip notes"
+
+
+def test_upload_supports_large_multipart_file_without_paths_field(client):
+    setup_admin(client)
+    payload = b"x" * (2 * 1024 * 1024)
+    response = client.post(
+        "/api/upload",
+        data={"path": ""},
+        files=[("files", ("large.bin", payload, "application/octet-stream"))],
+    )
+    assert response.status_code == 200, response.text
+    assert (main.FILES_ROOT / "large.bin").read_bytes() == payload
