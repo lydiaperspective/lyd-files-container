@@ -5,13 +5,15 @@ A self-hosted, browser-based file manager designed to run with Podman Compose. T
 ## Quick start
 
 1. Copy `.env.example` to `.env` and set a long, random `SESSION_SECRET`.
-2. Create the host data directories: `mkdir -p ./data/files ./data/state`.
-3. Start the service: `podman compose -f podman-compose.yml up -d --build`. The bind mounts use Podman's `:U` option to adjust ownership for the container's non-root UID (1000), including on rootless Podman.
+2. Create the host data directories: `sudo mkdir -p /var/lydsrv/Storage/lyd-files ./data/state`.
+3. Start the service: `podman compose -f podman-compose.yml up -d --build`. The managed files directory is bind-mounted from `/var/lydsrv/Storage/lyd-files`; Podman's `:U` option adjusts its ownership for the container's non-root UID (1000).
 4. Open `http://localhost:8080`. The first visit prompts you to create the administrator account.
 
-**Ownership note:** Podman's `:U` mount option recursively changes ownership of the host-side `./data/files` and `./data/state` directories to the UID/GID used by the container. This is needed because the app runs as a non-root user and must write files, state, and generated thumbnails. If you need to preserve host-side ownership, pre-arrange compatible UID/GID ownership instead and remove `:U` from both volume options.
+**Storage layout:** User-managed files and folders are stored on the host in `/var/lydsrv/Storage/lyd-files` and mounted inside the container at `/srv/files`. Application state, administrator credentials, and generated thumbnails remain in `./data/state`, mounted at `/var/lib/lyd-files`.
 
-The `./data/files` directory is the managed file area. `./data/state` stores the administrator credential record and generated thumbnails. Back up both directories.
+**Ownership note:** Podman's `:U` mount option recursively changes ownership of the host-side `/var/lydsrv/Storage/lyd-files` and `./data/state` directories to the UID/GID used by the container. This is needed because the app runs as a non-root user. If you need to preserve host-side ownership, pre-arrange compatible UID/GID ownership instead and remove `:U` from both volume options.
+
+Back up both the managed files directory and the application state directory.
 
 ## Features
 
@@ -29,7 +31,7 @@ The `./data/files` directory is the managed file area. `./data/state` stores the
 
 ## Configuration
 
-See `.env.example`. `FILES_ROOT` and `STATE_DIR` are container paths; keep the managed volume mounted at `/srv/files` and state at `/var/lib/lyd-files`. `MAX_UPLOAD_BYTES` limits each uploaded file. The application intentionally does not expose arbitrary host paths.
+See `.env.example`. `FILES_ROOT` and `STATE_DIR` are container paths; the host directory `/var/lydsrv/Storage/lyd-files` is mounted at `/srv/files`, and application state is mounted at `/var/lib/lyd-files`. `MAX_UPLOAD_BYTES` limits each uploaded file. The application intentionally does not expose arbitrary host paths.
 
 ## Security
 
