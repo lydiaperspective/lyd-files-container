@@ -5,11 +5,13 @@ A self-hosted, browser-based file manager designed to run with Podman Compose. T
 ## Quick start
 
 1. Copy `.env.example` to `.env` and set a long, random `SESSION_SECRET`.
-2. Create the host data directory and make it writable by the container user (UID/GID 1000 by default): `mkdir -p ./data/files ./data/state && sudo chown -R 1000:1000 ./data`.
-3. Start the service: `podman compose -f podman-compose.yml up -d --build`.
+2. Create the host data directories: `mkdir -p ./data/files ./data/state`.
+3. Start the service: `podman compose -f podman-compose.yml up -d --build`. The bind mounts use Podman's `:U` option to adjust ownership for the container's non-root UID (1000), including on rootless Podman.
 4. Open `http://localhost:8080`. The first visit prompts you to create the administrator account.
 
-The `./data/files` directory is the managed file area. `./data/state` stores the administrator credential record. Back up both directories.
+**Ownership note:** Podman's `:U` mount option recursively changes ownership of the host-side `./data/files` and `./data/state` directories to the UID/GID used by the container. This is needed because the app runs as a non-root user and must write files, state, and generated thumbnails. If you need to preserve host-side ownership, pre-arrange compatible UID/GID ownership instead and remove `:U` from both volume options.
+
+The `./data/files` directory is the managed file area. `./data/state` stores the administrator credential record and generated thumbnails. Back up both directories.
 
 ## Features
 
