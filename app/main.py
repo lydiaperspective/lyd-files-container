@@ -156,7 +156,8 @@ async def health():
 @app.get("/api/status")
 async def status(request: Request):
     record = get_user_record()
-    return {"setup_required": record is None, "authenticated": bool(request.session.get("username") and record), "username": request.session.get("username") if record else None}
+    authenticated = bool(record and request.session.get("username") == record.get("username") and request.session.get("session_version", 1) == record.get("session_version", 1))
+    return {"setup_required": record is None, "authenticated": authenticated, "username": request.session.get("username") if authenticated else None}
 
 
 @app.post("/api/setup")
