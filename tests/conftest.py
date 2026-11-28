@@ -21,6 +21,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "USER_FILE", state_dir / "admin.json")
     with main.jobs_lock:
         main.jobs.clear()
+    main.login_attempts.clear()
     with TestClient(main.app) as test_client:
         yield test_client
 
