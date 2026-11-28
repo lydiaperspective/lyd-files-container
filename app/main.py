@@ -541,7 +541,7 @@ async def operation_status(job_id: str, _: str = Depends(require_user)):
         job = jobs.get(job_id)
         if not job:
             raise HTTPException(404, "Operation not found")
-        return {key: value for key, value in job.items() if key != "cancel_event"}
+        return {key: value for key, value in job.items() if key not in {"cancel_event", "archive_path"}}
 
 
 @app.post("/api/operations/{job_id}/cancel")
