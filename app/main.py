@@ -80,6 +80,9 @@ def require_user(request: Request) -> str:
 def safe_path(relative: str = "") -> Path:
     if "\x00" in relative:
         raise HTTPException(400, "Invalid path")
+    parts = PurePosixPath(relative).parts
+    if parts and parts[0] == "state":
+        raise HTTPException(400, "The application state directory is reserved")
     candidate = (FILES_ROOT / relative).resolve()
     try:
         candidate.relative_to(FILES_ROOT)
@@ -232,6 +235,8 @@ def scan_folder(folder: Path) -> list[dict[str, Any]]:
     items = []
     entries = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
     for entry in entries:
+        if folder == FILES_ROOT and entry.name == "state":
+            continue
         try:
             resolved = entry.resolve(strict=True)
             resolved.relative_to(FILES_ROOT)
