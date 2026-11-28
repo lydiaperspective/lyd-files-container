@@ -34,6 +34,21 @@ def test_path_traversal_is_rejected(client):
         main.safe_path("../../etc/passwd")
 
 
+def test_application_state_directory_is_hidden_and_reserved(client):
+    setup_admin(client)
+    state_dir = main.FILES_ROOT / "state"
+    state_dir.mkdir()
+    (state_dir / "admin.json").write_text("private")
+
+    listing = client.get("/api/files")
+    assert listing.status_code == 200
+    assert all(item["name"] != "state" for item in listing.json()["items"])
+
+    with __import__("pytest").raises(HTTPException):
+        main.safe_path("state/admin.json")
+    assert client.get("/api/files", params={"path": "state"}).status_code == 400
+
+
 def test_upload_and_text_editor(client):
     setup_admin(client)
     response = client.post(
