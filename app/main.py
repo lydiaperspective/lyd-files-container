@@ -321,7 +321,7 @@ async def upload_files(request: Request, _: str = Depends(require_user)):
 
             uploads = form.getlist("files")
             supplied_paths = form.getlist("paths")
-            if not uploads or any(not isinstance(item, UploadFile) for item in uploads):
+            if not uploads or any(not hasattr(item, "read") or not hasattr(item, "filename") for item in uploads):
                 raise HTTPException(400, "No files were included in the upload")
             if supplied_paths and len(uploads) != len(supplied_paths):
                 raise HTTPException(400, "Upload file/path count does not match")
