@@ -68,8 +68,12 @@ def get_user_record() -> dict[str, Any] | None:
 
 def require_user(request: Request) -> str:
     username = request.session.get("username")
-    if not username or not get_user_record():
+    record = get_user_record()
+    if not username or not record:
         raise HTTPException(status_code=401, detail="Authentication required")
+    if request.session.get("session_version", 1) != record.get("session_version", 1):
+        request.session.clear()
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
     return str(username)
 
 
@@ -107,6 +111,11 @@ def verify_password(password: str, record: dict[str, str]) -> bool:
 class Credentials(BaseModel):
     username: str = Field(min_length=3, max_length=48, pattern=r"^[a-zA-Z0-9_.-]+$")
     password: str = Field(min_length=12, max_length=256)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
 
 
 class FileAction(BaseModel):
@@ -155,13 +164,14 @@ async def setup(credentials: Credentials, request: Request):
     with setup_lock:
         if USER_FILE.exists():
             raise HTTPException(409, "Administrator account is already configured")
-        record = {"username": credentials.username, **password_record(credentials.password)}
+        record = {"username": credentials.username, "session_version": 1, **password_record(credentials.password)}
         temporary = USER_FILE.with_suffix(".tmp")
         temporary.write_text(json.dumps(record), encoding="utf-8")
         os.chmod(temporary, 0o600)
         os.replace(temporary, USER_FILE)
     request.session.clear()
     request.session["username"] = credentials.username
+    request.session["session_version"] = record["session_version"]
     return {"ok": True}
 
 
@@ -187,6 +197,27 @@ async def login(credentials: Credentials, request: Request):
     login_attempts.pop(client_ip, None)
     request.session.clear()
     request.session["username"] = credentials.username
+    request.session["session_version"] = record.get("session_version", 1)
+    return {"ok": True}
+
+
+@app.post("/api/password")
+async def change_password(body: PasswordChange, request: Request, username: str = Depends(require_user)):
+    record = get_user_record()
+    if not record or not verify_password(body.current_password, record):
+        raise HTTPException(400, "Current password is incorrect")
+    updated = {
+        "username": username,
+        "session_version": record.get("session_version", 1) + 1,
+        **password_record(body.new_password),
+    }
+    temporary = USER_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(updated), encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, USER_FILE)
+    request.session.clear()
+    request.session["username"] = username
+    request.session["session_version"] = updated["session_version"]
     return {"ok": True}
 
 
