@@ -147,3 +147,15 @@ def test_cross_origin_mutation_is_rejected(client):
         json={"username": "administrator", "password": "correct-horse-battery-staple"},
     )
     assert response.status_code == 403
+
+
+def test_security_headers_and_sorting(client):
+    setup_admin(client)
+    (main.FILES_ROOT / "z-last.txt").write_text("z")
+    (main.FILES_ROOT / "a-first.txt").write_text("a")
+    response = client.get("/api/files", params={"sort": "name", "order": "desc"})
+    assert response.status_code == 200
+    assert response.json()["items"][0]["name"] == "z-last.txt"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
