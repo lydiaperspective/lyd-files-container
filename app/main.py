@@ -145,23 +145,28 @@ async def logout(request: Request, _: str = Depends(require_user)):
     return {"ok": True}
 
 
+def scan_folder(folder: Path) -> list[dict[str, Any]]:
+    items = []
+    entries = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
+    for entry in entries:
+        try:
+            resolved = entry.resolve(strict=True)
+            resolved.relative_to(FILES_ROOT)
+            stat = resolved.stat()
+            is_dir = resolved.is_dir()
+            items.append({"name": entry.name, "path": rel(resolved), "type": "directory" if is_dir else "file", "size": stat.st_size if not is_dir else None, "modified": stat.st_mtime, "extension": resolved.suffix.lower()})
+        except (OSError, ValueError):
+            continue
+    return items
+
+
 @app.get("/api/files")
 async def list_files(path: str = "", _: str = Depends(require_user)):
     folder = safe_path(path)
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(404, "Folder not found")
-    items = []
     try:
-        entries = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
-        for entry in entries:
-            try:
-                resolved = entry.resolve(strict=True)
-                resolved.relative_to(FILES_ROOT)
-                stat = resolved.stat()
-                is_dir = resolved.is_dir()
-                items.append({"name": entry.name, "path": rel(resolved), "type": "directory" if is_dir else "file", "size": stat.st_size if not is_dir else None, "modified": stat.st_mtime, "extension": resolved.suffix.lower()})
-            except (OSError, ValueError):
-                continue
+        items = await asyncio.to_thread(scan_folder, folder)
     except PermissionError:
         raise HTTPException(403, "Permission denied")
     return {"path": rel(folder), "parent": rel(folder.parent) if folder != FILES_ROOT else None, "items": items}
@@ -405,18 +410,20 @@ async def archive(body: FileAction, _: str = Depends(require_user)):
     if not sources or any(not p.exists() for p in sources):
         raise HTTPException(404, "One or more selected items do not exist")
     archive_path = STATE_DIR / f"archive-{uuid.uuid4().hex}.zip"
-    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive_file:
-        for source in sources:
-            if source.is_dir():
-                for item in source.rglob("*"):
-                    if item.is_file() and not item.is_symlink():
-                        try:
-                            item.resolve().relative_to(FILES_ROOT)
-                        except ValueError:
-                            continue
-                        archive_file.write(item, item.relative_to(FILES_ROOT))
-            else:
-                archive_file.write(source, source.relative_to(FILES_ROOT))
+    def build_archive():
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive_file:
+            for source in sources:
+                if source.is_dir():
+                    for item in source.rglob("*"):
+                        if item.is_file() and not item.is_symlink():
+                            try:
+                                item.resolve().relative_to(FILES_ROOT)
+                            except ValueError:
+                                continue
+                            archive_file.write(item, item.relative_to(FILES_ROOT))
+                else:
+                    archive_file.write(source, source.relative_to(FILES_ROOT))
+    await asyncio.to_thread(build_archive)
     return FileResponse(
         archive_path,
         filename="lyd-files.zip",
