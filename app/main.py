@@ -311,7 +311,7 @@ async def upload_files(request: Request, _: str = Depends(require_user)):
     # Parse multipart explicitly: folder uploads may contain thousands of files,
     # and Starlette's small default field/part limits are unsuitable for this route.
     try:
-        async with request.form(max_files=10000, max_fields=10000, max_part_size=MAX_UPLOAD_BYTES) as form:
+        async with request.form(max_files=10000, max_fields=10000, max_part_size=1024 * 1024) as form:
             folder_value = form.get("path", "")
             if not isinstance(folder_value, str):
                 raise HTTPException(400, "Invalid upload destination")
@@ -331,7 +331,7 @@ async def upload_files(request: Request, _: str = Depends(require_user)):
                 # New clients place the browser's relative folder path in the
                 # multipart filename; retain support for the older paths field.
                 relative_name = supplied_paths[index] if supplied_paths else (upload.filename or "")
-                pure = PurePosixPath(relative_name.replace("\\\\", "/"))
+                pure = PurePosixPath(relative_name.replace("\\", "/"))
                 if pure.is_absolute() or not pure.parts or any(part in {"", ".", ".."} for part in pure.parts):
                     raise HTTPException(400, "Invalid uploaded path")
                 target = safe_path((Path(folder_value) / Path(*pure.parts)).as_posix())
