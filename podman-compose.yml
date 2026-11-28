@@ -1,0 +1,26 @@
+services:
+  files:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/lyd-files:latest
+    container_name: lyd-files
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10737418240}
+      MAX_EDIT_BYTES: ${MAX_EDIT_BYTES:-1048576}
+      FILES_ROOT: /srv/files
+      STATE_DIR: /var/lib/lyd-files
+    volumes:
+      - ./data/files:/srv/files:Z
+      - ./data/state:/var/lib/lyd-files:Z
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
