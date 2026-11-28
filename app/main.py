@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -35,12 +36,27 @@ FILES_ROOT.mkdir(parents=True, exist_ok=True)
 STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Lyd Files", version="0.1.0")
-app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, session_cookie="lyd_session", same_site="lax", https_only=os.getenv("COOKIE_SECURE", "0") == "1", max_age=60 * 60 * 12)
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, session_cookie="lyd_session", same_site="lax", https_only=os.getenv("COOKIE_SECURE", "0") == "1", max_age=60 * 60 * 12, path="/",)
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 jobs: dict[str, dict[str, Any]] = {}
 jobs_lock = threading.Lock()
 setup_lock = threading.Lock()
+login_attempts: dict[str, list[float]] = {}
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_ATTEMPTS = 5
+
+
+class OperationCancelled(Exception):
+    pass
+
+
+def check_cancelled(job_id: str) -> None:
+    with jobs_lock:
+        job = jobs.get(job_id)
+        cancel_event = job.get("cancel_event") if job else None
+    if cancel_event and cancel_event.is_set():
+        raise OperationCancelled("Operation cancelled")
 
 
 def get_user_record() -> dict[str, Any] | None:
@@ -104,6 +120,24 @@ class EditRequest(BaseModel):
     content: str
 
 
+@app.middleware("http")
+async def security_headers_and_origin_check(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(origin)
+            if parsed.netloc.lower() != request.headers.get("host", "").lower():
+                return HTMLResponse("Cross-origin request rejected", status_code=403)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
+    return response
+
+
 @app.get("/api/health")
 async def health():
     return {"status": "ok"}
@@ -125,15 +159,25 @@ async def setup(credentials: Credentials, request: Request):
         temporary.write_text(json.dumps(record), encoding="utf-8")
         os.chmod(temporary, 0o600)
         os.replace(temporary, USER_FILE)
+    request.session.clear()
     request.session["username"] = credentials.username
     return {"ok": True}
 
 
 @app.post("/api/login")
 async def login(credentials: Credentials, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    attempts = [stamp for stamp in login_attempts.get(client_ip, []) if now - stamp < LOGIN_WINDOW_SECONDS]
+    login_attempts[client_ip] = attempts
+    if len(attempts) >= LOGIN_MAX_ATTEMPTS:
+        raise HTTPException(429, "Too many login attempts. Try again in five minutes.")
     record = get_user_record()
     if not record or credentials.username != record.get("username") or not verify_password(credentials.password, record):
+        attempts.append(now)
+        login_attempts[client_ip] = attempts
         raise HTTPException(401, "Invalid username or password")
+    login_attempts.pop(client_ip, None)
     request.session.clear()
     request.session["username"] = credentials.username
     return {"ok": True}
@@ -161,15 +205,49 @@ def scan_folder(folder: Path) -> list[dict[str, Any]]:
 
 
 @app.get("/api/files")
-async def list_files(path: str = "", _: str = Depends(require_user)):
+async def list_files(
+    path: str = "",
+    q: str = "",
+    offset: int = 0,
+    limit: int = 100,
+    sort: str = "name",
+    order: str = "asc",
+    _: str = Depends(require_user),
+):
     folder = safe_path(path)
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(404, "Folder not found")
+    if offset < 0 or not 1 <= limit <= 500:
+        raise HTTPException(400, "Invalid pagination values")
+    if sort not in {"name", "size", "modified", "type"} or order not in {"asc", "desc"}:
+        raise HTTPException(400, "Invalid sort option")
     try:
         items = await asyncio.to_thread(scan_folder, folder)
     except PermissionError:
         raise HTTPException(403, "Permission denied")
-    return {"path": rel(folder), "parent": rel(folder.parent) if folder != FILES_ROOT else None, "items": items}
+    if q.strip():
+        needle = q.strip().casefold()
+        items = [item for item in items if needle in item["name"].casefold()]
+    reverse = order == "desc"
+    if sort == "name":
+        items.sort(key=lambda item: (item["type"] != "directory", item["name"].casefold()), reverse=reverse)
+    elif sort == "size":
+        items.sort(key=lambda item: (item["size"] is None, item["size"] or 0), reverse=reverse)
+    elif sort == "modified":
+        items.sort(key=lambda item: item["modified"], reverse=reverse)
+    else:
+        items.sort(key=lambda item: (item["extension"], item["name"].casefold()), reverse=reverse)
+    total = len(items)
+    page = items[offset:offset + limit]
+    return {
+        "path": rel(folder),
+        "parent": rel(folder.parent) if folder != FILES_ROOT else None,
+        "items": page,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(page) < total,
+    }
 
 
 @app.post("/api/folder")
@@ -317,19 +395,30 @@ def copy_with_progress(source: Path, destination: Path, job_id: str, total: int,
         with jobs_lock:
             jobs[job_id]["completed_bytes"] = moved[0]
             jobs[job_id]["progress"] = min(99, int(moved[0] * 100 / total)) if total else 99
+    check_cancelled(job_id)
     if source.is_dir():
         destination.mkdir(parents=True, exist_ok=False)
-        for child in source.iterdir():
-            if child.is_symlink():
-                continue
-            copy_with_progress(child, destination / child.name, job_id, total, moved)
+        try:
+            for child in source.iterdir():
+                check_cancelled(job_id)
+                if child.is_symlink():
+                    continue
+                copy_with_progress(child, destination / child.name, job_id, total, moved)
+        except Exception:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise
     else:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with source.open("rb") as src, destination.open("xb") as dst:
-            while chunk := src.read(CHUNK_SIZE):
-                dst.write(chunk)
-                update(len(chunk))
-        shutil.copystat(source, destination, follow_symlinks=False)
+        try:
+            with source.open("rb") as src, destination.open("xb") as dst:
+                while chunk := src.read(CHUNK_SIZE):
+                    check_cancelled(job_id)
+                    dst.write(chunk)
+                    update(len(chunk))
+            shutil.copystat(source, destination, follow_symlinks=False)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
 
 
 def run_operation(job_id: str, action: str, sources: list[Path], destination: Path):
@@ -337,6 +426,7 @@ def run_operation(job_id: str, action: str, sources: list[Path], destination: Pa
         total = sum(tree_size(p) for p in sources)
         moved = [0]
         for source in sources:
+            check_cancelled(job_id)
             target = destination / source.name
             if target.exists():
                 raise FileExistsError(f"{target.name} already exists at destination")
@@ -348,6 +438,9 @@ def run_operation(job_id: str, action: str, sources: list[Path], destination: Pa
                     source.unlink()
         with jobs_lock:
             jobs[job_id].update(status="completed", progress=100, completed_bytes=total)
+    except OperationCancelled:
+        with jobs_lock:
+            jobs[job_id].update(status="cancelled", error="Operation cancelled")
     except Exception as exc:
         with jobs_lock:
             jobs[job_id].update(status="failed", error=str(exc), progress=jobs[job_id].get("progress", 0))
@@ -363,18 +456,22 @@ async def start_operation(body: FileAction, _: str = Depends(require_user)):
     if body.action == "delete":
         def delete_items():
             for source in sources:
+                check_cancelled(job_id)
                 if source.is_dir():
                     shutil.rmtree(source)
                 else:
                     source.unlink()
         job_id = uuid.uuid4().hex
         with jobs_lock:
-            jobs[job_id] = {"id": job_id, "action": "delete", "status": "running", "progress": 0, "completed_bytes": 0}
+            jobs[job_id] = {"id": job_id, "action": "delete", "status": "running", "progress": 0, "completed_bytes": 0, "cancel_event": threading.Event()}
         def delete_worker():
             try:
                 delete_items()
                 with jobs_lock:
                     jobs[job_id].update(status="completed", progress=100)
+            except OperationCancelled:
+                with jobs_lock:
+                    jobs[job_id].update(status="cancelled", error="Operation cancelled")
             except Exception as exc:
                 with jobs_lock:
                     jobs[job_id].update(status="failed", error=str(exc))
@@ -388,7 +485,7 @@ async def start_operation(body: FileAction, _: str = Depends(require_user)):
             raise HTTPException(400, "Cannot copy or move a folder into itself")
     job_id = uuid.uuid4().hex
     with jobs_lock:
-        jobs[job_id] = {"id": job_id, "action": body.action, "status": "running", "progress": 0, "completed_bytes": 0}
+        jobs[job_id] = {"id": job_id, "action": body.action, "status": "running", "progress": 0, "completed_bytes": 0, "cancel_event": threading.Event()}
     threading.Thread(target=run_operation, args=(job_id, body.action, sources, destination), daemon=True).start()
     return {"id": job_id}
 
@@ -399,7 +496,21 @@ async def operation_status(job_id: str, _: str = Depends(require_user)):
         job = jobs.get(job_id)
         if not job:
             raise HTTPException(404, "Operation not found")
-        return dict(job)
+        return {key: value for key, value in job.items() if key != "cancel_event"}
+
+
+@app.post("/api/operations/{job_id}/cancel")
+async def cancel_operation(job_id: str, _: str = Depends(require_user)):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "Operation not found")
+        if job["status"] != "running":
+            raise HTTPException(409, "Operation is no longer running")
+        event = job.get("cancel_event")
+        if event:
+            event.set()
+        return {"id": job_id, "status": "cancelling"}
 
 
 @app.post("/api/archive")
