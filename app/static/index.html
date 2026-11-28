@@ -28,7 +28,7 @@
 <select id="sortBy" aria-label="Sort files" style="width:auto;min-width:120px"><option value="name">Name</option><option value="size">Size</option><option value="modified">Modified</option><option value="type">Type</option></select>
 <button class="btn secondary" id="sortOrder">Ascending</button><button class="btn secondary" id="clearSearch">Clear</button>
 </div>
-<div class="status" id="status">Loading files…</div><div class="progress hidden" id="progress"><i id="progressFill"></i></div>
+<div class="status" id="status">Loading files…</div><div class="status muted hidden" id="progressLabel" aria-live="polite"></div><div class="progress hidden" id="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="progressFill"></i></div>
 <div class="toolbar" style="align-items:center"><button class="btn secondary" id="prevPage">Previous</button><span class="muted" id="pageInfo">Page 1</span><button class="btn secondary" id="nextPage">Next</button><button class="btn danger hidden" id="cancelJob">Cancel operation</button></div>
 <table class="table"><thead><tr><th><input type="checkbox" id="selectAll" class="rowcheck" aria-label="Select all"></th><th>Name</th><th>Size</th><th>Modified</th></tr></thead><tbody id="rows"></tbody></table><div class="empty hidden" id="empty">This folder is empty.</div></div></section>
 </main>
@@ -56,10 +56,45 @@ async function load(){const params=new URLSearchParams({path:currentPath,offset:
 function updateButtons(){for(const id of ["downloadBtn","copyBtn","moveBtn","deleteBtn"])$(id).disabled=selected.size===0}
 $("selectAll").onchange=()=>{$("rows").querySelectorAll("input[type=checkbox]").forEach(c=>{c.checked=$("selectAll").checked;c.dispatchEvent(new Event("change"))})};
 $("uploadBtn").onclick=()=>{const choice=confirm("OK: choose files. Cancel: choose a folder.");(choice?$("fileInput"):$("folderInput")).click()};
-async function upload(input){if(!input.files.length)return;const form=new FormData();form.append("path",currentPath);for(const f of input.files){form.append("files",f);form.append("paths",f.webkitRelativePath||f.name)}setStatus("Uploading "+input.files.length+" file(s)…");try{const r=await(await api("/api/upload",{method:"POST",body:form})).json();setStatus("Uploaded "+r.uploaded.length+" file(s)");await load()}catch(e){alert(e.message)}input.value=""}
+async function upload(input){
+if(!input.files.length)return;
+const files=[...input.files],total=files.reduce((sum,file)=>sum+file.size,0),form=new FormData();
+form.append("path",currentPath);
+for(const file of files){form.append("files",file);form.append("paths",file.webkitRelativePath||file.name)}
+$("progress").classList.remove("hidden");$("progressLabel").classList.remove("hidden");
+$("progressFill").style.width="0%";$("progress").setAttribute("aria-valuenow","0");
+$("progressLabel").textContent="Uploading 0 B of "+bytes(total);
+try{
+const result=await new Promise((resolve,reject)=>{
+const xhr=new XMLHttpRequest();xhr.open("POST","/api/upload");xhr.withCredentials=true;
+xhr.upload.onprogress=event=>{if(!event.lengthComputable)return;const percent=Math.min(100,Math.round(event.loaded/event.total*100));$("progressFill").style.width=percent+"%";$("progress").setAttribute("aria-valuenow",String(percent));$("progressLabel").textContent="Uploading "+bytes(Math.min(event.loaded,total))+" of "+bytes(total)};
+xhr.onload=()=>{if(xhr.status>=200&&xhr.status<300){try{resolve(JSON.parse(xhr.responseText))}catch{reject(Error("Invalid server response"))}}else{let message=xhr.statusText;try{message=JSON.parse(xhr.responseText).detail||message}catch{}reject(Error(message||"Upload failed"))}};
+xhr.onerror=()=>reject(Error("Network error during upload"));xhr.onabort=()=>reject(Error("Upload cancelled"));xhr.send(form);
+});
+$("progressFill").style.width="100%";$("progress").setAttribute("aria-valuenow","100");$("progressLabel").textContent="Upload complete";
+setStatus("Uploaded "+result.uploaded.length+" file(s)");await load();
+}catch(e){setStatus(e.message);alert(e.message)}
+finally{input.value="";setTimeout(()=>{$("progress").classList.add("hidden");$("progressLabel").classList.add("hidden")},1800)}
+}
 $("fileInput").onchange=e=>upload(e.target);$("folderInput").onchange=e=>upload(e.target);
 $("folderBtn").onclick=async()=>{const name=prompt("New folder name");if(!name)return;const f=new FormData();f.append("path",currentPath);f.append("name",name);try{await api("/api/folder",{method:"POST",body:f});await load()}catch(e){alert(e.message)}};
-async function startJob(action,destination=""){try{const r=await(await api("/api/operations",{method:"POST",body:JSON.stringify({action,paths:[...selected],destination})})).json();activeJobId=r.id;$("cancelJob").classList.remove("hidden");$("progress").classList.remove("hidden");const poll=async()=>{const j=await(await api("/api/operations/"+r.id)).json();$("progressFill").style.width=j.progress+"%";setStatus(j.status==="running"?action+"… "+j.progress+"%":j.status==="completed"?"Operation complete":j.status==="cancelled"?"Operation cancelled":j.error||"Operation failed");if(j.status==="running")setTimeout(poll,500);else{activeJobId=null;$("cancelJob").classList.add("hidden");setTimeout(()=>$("progress").classList.add("hidden"),1500);await load()}};poll()}catch(e){alert(e.message)}}
+async function pollJob(id,action){
+const j=await(await api("/api/operations/"+id)).json();
+$("progressFill").style.width=j.progress+"%";$("progress").setAttribute("aria-valuenow",String(j.progress));
+$("progressLabel").classList.remove("hidden");$("progress").classList.remove("hidden");
+$("progressLabel").textContent=action==="zip"?"Creating ZIP: "+bytes(j.completed_bytes||0)+" of "+bytes(j.total_bytes||0):action+" "+(j.progress||0)+"%";
+setStatus(j.status==="running"?action+"… "+j.progress+"%":j.status==="completed"?"Operation complete":j.status==="cancelled"?"Operation cancelled":j.error||"Operation failed");
+if(j.status==="running"){setTimeout(()=>pollJob(id,action),400);return j}
+return j
+}
+async function startJob(action,destination=""){
+try{
+const r=await(await api("/api/operations",{method:"POST",body:JSON.stringify({action,paths:[...selected],destination})})).json();
+activeJobId=r.id;$("cancelJob").classList.remove("hidden");$("progress").classList.remove("hidden");$("progressLabel").classList.remove("hidden");
+const j=await pollJob(r.id,action);
+if(j){activeJobId=null;$("cancelJob").classList.add("hidden");setTimeout(()=>{$("progress").classList.add("hidden");$("progressLabel").classList.add("hidden")},1500);await load()}
+}catch(e){alert(e.message)}
+}
 $("copyBtn").onclick=async()=>{const dest=prompt("Copy selected items into this folder path:",currentPath);if(dest!==null)startJob("copy",dest)};$("moveBtn").onclick=async()=>{const dest=prompt("Move selected items into this folder path:",currentPath);if(dest!==null)startJob("move",dest)};$("deleteBtn").onclick=()=>{if(confirm("Permanently delete "+selected.size+" selected item(s)?"))startJob("delete")};
 $("cancelJob").onclick=async()=>{if(!activeJobId)return;try{await api("/api/operations/"+activeJobId+"/cancel",{method:"POST"});setStatus("Cancelling operation…")}catch(e){alert(e.message)}};
 $("prevPage").onclick=()=>{pageOffset=Math.max(0,pageOffset-pageSize);load()};
@@ -68,7 +103,27 @@ $("searchInput").addEventListener("input",()=>{clearTimeout(searchTimer);searchT
 $("clearSearch").onclick=()=>{$("searchInput").value="";pageOffset=0;load()};
 $("sortBy").onchange=()=>{pageOffset=0;load()};
 $("sortOrder").onclick=()=>{sortDirection=sortDirection==="asc"?"desc":"asc";$("sortOrder").textContent=sortDirection==="asc"?"Ascending":"Descending";pageOffset=0;load()};
-$("downloadBtn").onclick=async()=>{try{const r=await api("/api/archive",{method:"POST",body:JSON.stringify({action:"zip",paths:[...selected]})});const blob=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="lyd-files.zip";a.click();URL.revokeObjectURL(a.href)}catch(e){alert(e.message)}};
+$("downloadBtn").onclick=async()=>{
+let id=null;
+try{
+const r=await(await api("/api/archive",{method:"POST",body:JSON.stringify({action:"zip",paths:[...selected]})})).json();id=r.id;
+$("progress").classList.remove("hidden");$("progressLabel").classList.remove("hidden");$("cancelJob").classList.remove("hidden");activeJobId=id;
+const job=await pollArchive(id);
+if(job.status!=="completed")throw Error(job.error||"ZIP creation failed");
+const response=await api("/api/archive/"+id);const blob=await response.blob();
+const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="lyd-files.zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+setStatus("ZIP downloaded");
+}catch(e){setStatus(e.message);alert(e.message)}
+finally{activeJobId=null;$("cancelJob").classList.add("hidden");setTimeout(()=>{$("progress").classList.add("hidden");$("progressLabel").classList.add("hidden")},1800)}
+};
+async function pollArchive(id){
+const j=await(await api("/api/operations/"+id)).json();
+$("progressFill").style.width=j.progress+"%";$("progress").setAttribute("aria-valuenow",String(j.progress));
+$("progressLabel").textContent="Creating ZIP: "+bytes(j.completed_bytes||0)+" of "+bytes(j.total_bytes||0);
+setStatus("Creating ZIP… "+j.progress+"%");
+if(j.status==="running"){await new Promise(resolve=>setTimeout(resolve,400));return pollArchive(id)}
+return j
+}
 async function openFile(item){
 const imageTypes=[".png",".jpg",".jpeg",".gif",".webp",".bmp",".tif",".tiff"];
 const videoTypes=[".mp4",".webm",".mov",".mkv",".avi",".m4v"];
