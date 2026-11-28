@@ -13,7 +13,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
@@ -189,9 +190,11 @@ async def upload_files(path: str = Form(""), files: list[UploadFile] = File(...)
             raise HTTPException(400, "Invalid uploaded path")
         target = safe_path((Path(path) / Path(*pure.parts)).as_posix())
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            raise HTTPException(409, f"{relative_name} already exists")
         total = 0
         try:
-            with target.open("wb") as output:
+            with target.open("xb") as output:
                 while chunk := await upload.read(CHUNK_SIZE):
                     total += len(chunk)
                     if total > MAX_UPLOAD_BYTES:
@@ -355,7 +358,7 @@ async def archive(body: FileAction, _: str = Depends(require_user)):
     sources = [safe_path(p) for p in body.paths]
     if not sources or any(not p.exists() for p in sources):
         raise HTTPException(404, "One or more selected items do not exist")
-    archive_path = Path("/tmp") / f"lyd-{uuid.uuid4().hex}.zip"
+    archive_path = STATE_DIR / f"archive-{uuid.uuid4().hex}.zip"
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive_file:
         for source in sources:
             if source.is_dir():
@@ -368,7 +371,12 @@ async def archive(body: FileAction, _: str = Depends(require_user)):
                         archive_file.write(item, item.relative_to(FILES_ROOT))
             else:
                 archive_file.write(source, source.relative_to(FILES_ROOT))
-    return FileResponse(archive_path, filename="lyd-files.zip", media_type="application/zip", background=None)
+    return FileResponse(
+        archive_path,
+        filename="lyd-files.zip",
+        media_type="application/zip",
+        background=BackgroundTask(archive_path.unlink, missing_ok=True),
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
