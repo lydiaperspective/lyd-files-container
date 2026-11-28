@@ -1,0 +1,40 @@
+# Lyd Files Container
+
+A self-hosted, browser-based file manager designed to run with Podman Compose. The application is initialized from an empty repository; see the setup and security notes below.
+
+## Quick start
+
+1. Copy `.env.example` to `.env` and set a long, random `SESSION_SECRET`.
+2. Create the host data directory and make it writable by the container user (UID/GID 1000 by default): `mkdir -p ./data/files ./data/state && sudo chown -R 1000:1000 ./data`.
+3. Start the service: `podman compose up -d --build`.
+4. Open `http://localhost:8080`. The first visit prompts you to create the administrator account.
+
+The `./data/files` directory is the managed file area. `./data/state` stores the administrator credential record. Back up both directories.
+
+## Features
+
+- First-run administrator setup and cookie-based authentication
+- Browse folders, search within the current directory, and select multiple entries
+- Upload files and directory trees from a browser
+- Create folders, download files, copy, move, and delete entries
+- Background copy/move jobs with progress polling
+- ZIP downloads for selected files and folders
+- In-browser editing for common text/configuration formats
+- Image and video previews in the browser
+- Responsive layout for desktop and mobile
+
+## Configuration
+
+See `.env.example`. `FILES_ROOT` and `STATE_DIR` are container paths; keep the managed volume mounted at `/srv/files` and state at `/var/lib/lyd-files`. `MAX_UPLOAD_BYTES` limits each uploaded file. The application intentionally does not expose arbitrary host paths.
+
+## Security
+
+Use a strong `SESSION_SECRET`, keep the service behind HTTPS when exposed beyond localhost, and restrict network access. The app has no default credentials. The first administrator is created through the setup page. Do not mount sensitive host directories into the managed file volume. The editor is limited to an explicit set of text extensions and a configurable size limit.
+
+## Development
+
+Run `python -m pip install -r requirements.txt` and `FILES_ROOT=./data/files STATE_DIR=./data/state SESSION_SECRET=development-only-secret uvicorn app.main:app --reload`. The production container runs as a non-root user.
+
+## Current scope
+
+Android/Kotlin folder synchronization is intentionally deferred, as specified in the project objective. The HTTP API can be extended with token-based device pairing in a later phase.
