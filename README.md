@@ -7,7 +7,7 @@ A self-hosted, browser-based file manager designed to run with Podman Compose. T
 1. Copy `.env.example` to `.env` and set a long, random `SESSION_SECRET`.
 2. Create the host data directories: `sudo mkdir -p /var/lydsrv/Storage/lyd-files/state`.
 3. Start the service: `podman compose -f podman-compose.yml up -d --build`. The managed files directory is bind-mounted from `/var/lydsrv/Storage/lyd-files`; Podman's `:U` option adjusts its ownership for the container's non-root UID (1000).
-4. Open `http://localhost:8080`. The first visit prompts you to create the administrator account.
+4. Open `http://localhost:8084`. The first visit prompts you to create the administrator account.
 
 **Storage layout:** User-managed files and folders are stored on the host in `/var/lydsrv/Storage/lyd-files` and mounted inside the container at `/srv/files`. Application state, administrator credentials, and generated thumbnails are stored in `/var/lydsrv/Storage/lyd-files/state`, mounted at `/var/lib/lyd-files`. The app reserves this `state` directory and does not expose it in the file browser.
 
